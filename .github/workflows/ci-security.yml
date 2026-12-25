@@ -2,8 +2,10 @@ name: CI Security
 
 on:
   pull_request:
+    branches: [main]
   push:
-    branches: ["main"]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,56 +13,43 @@ permissions:
 jobs:
   security:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          terraform_version: 1.6.6
+          persist-credentials: false
 
-      - name: Terraform fmt check
+      - name: Install checksum-pinned Trivy
         run: |
-          cd terraform/envs/dev
-          terraform fmt -check -recursive
+          bash scripts/install-scanner.sh trivy
 
-      - name: Trivy - filesystem scan (repo)
-        uses: aquasecurity/trivy-action@0.20.0
-        with:
-          scan-type: "fs"
-          scan-ref: "."
-          format: "sarif"
-          output: "trivy-fs.sarif"
-          severity: "HIGH,CRITICAL"
-          exit-code: "0"
+      - name: Vulnerability scan (HIGH and CRITICAL)
+        run: |
+          mkdir -p reports
+          trivy fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format sarif --output reports/trivy-fs.sarif .
 
-      - name: Trivy - IaC scan (Terraform)
-        uses: aquasecurity/trivy-action@0.20.0
-        with:
-          scan-type: "config"
-          scan-ref: "terraform"
-          format: "sarif"
-          output: "trivy-iac.sarif"
-          severity: "HIGH,CRITICAL"
-          exit-code: "0"
+      - name: Terraform misconfiguration scan (HIGH and CRITICAL)
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p reports
+          trivy config --severity HIGH,CRITICAL --exit-code 1 --format sarif --output reports/trivy-iac.sarif terraform
 
-      - name: Trivy - SBOM (SPDX)
-        uses: aquasecurity/trivy-action@0.20.0
-        with:
-          scan-type: "fs"
-          scan-ref: "."
-          format: "spdx-json"
-          output: "sbom.spdx.json"
-          exit-code: "0"
+      - name: Generate filesystem SBOM (SPDX JSON)
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p reports
+          trivy fs --format spdx-json --output reports/sbom.spdx.json .
 
-      - name: Upload scan artifacts
-        if: always ()
-        uses: actions/upload-artifact@v4
+      - name: Verify the gate rejects an insecure IaC fixture
+        if: ${{ !cancelled() }}
+        run: bash scripts/test-security-gate.sh
+
+      - name: Upload security evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: security-artifacts
-          path: |
-            trivy-fs.sarif
-            trivy-iac.sarif
-            sbom.spdx.json
+          path: reports/
+          if-no-files-found: error
+          retention-days: 30

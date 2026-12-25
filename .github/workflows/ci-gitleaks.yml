@@ -2,32 +2,42 @@ name: Secret Scanning (Gitleaks)
 
 on:
   push:
-    branches: ["main"]
+    branches: [main]
   pull_request:
-    branches: ["main"]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   gitleaks:
-    name: Scan for secrets
+    name: Scan checked-out Git history
     runs-on: ubuntu-latest
-
+    timeout-minutes: 10
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout with history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Run Gitleaks
-        uses: gitleaks/gitleaks-action@v2
+      - name: Install checksum-pinned Gitleaks
+        run: bash scripts/install-scanner.sh gitleaks
+
+      - name: Scan Git history and working tree
+        run: |
+          mkdir -p reports
+          result=0
+          gitleaks git --log-opts="HEAD" --redact=100 --report-format sarif --report-path reports/gitleaks-history.sarif . || result=$?
+          gitleaks dir --redact=100 --report-format sarif --report-path reports/gitleaks-tree.sarif . || result=$?
+          exit "$result"
+
+      - name: Upload redacted secret scan reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          # Scans the full git history (fetch-depth: 0 helps here)
-          args: >
-            detect
-            --source .
-            --redact
-            --report-format sarif
-            --report-path gitleaks.sarif
-
+          name: secret-scan-reports
+          path: reports/
+          if-no-files-found: error
+          retention-days: 30
